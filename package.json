@@ -1,0 +1,43 @@
+{
+  "name": "plan-approval-model",
+  "version": "0.1.0",
+  "description": "在 plan-review 审批卡片内选择执行模型与思维强度，批准后立即切换到所选模型。",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-user-questions",
+        "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check client.js"
+  },
+  "license": "MIT",
+  "icon": "./icon.svg",
+  "keywords": ["dsh", "dsh-plugin", "plan", "approval", "model", "reasoning-effort"]
+}

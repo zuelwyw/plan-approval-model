@@ -1,0 +1,16 @@
+{
+  "meta.title": "审批执行模型",
+  "meta.description": "在计划审批卡片中选择执行模型与思维强度，批准后自动切换到所选模型。",
+  "label": "执行模型",
+  "model.label": "模型",
+  "effort.label": "思维强度",
+  "effort.default": "默认",
+  "hint.idle": "审批通过后切换到所选模型；不选则保持现状。",
+  "hint.loading": "模型目录加载中…",
+  "hint.unavailable": "模型目录不可用，无法选择",
+  "hint.noSession": "未绑定会话，无法选择模型",
+  "hint.switching": "正在切换模型…",
+  "error.switch": "切换失败：{message}",
+  "aria.model": "选择审批通过后的执行模型",
+  "aria.effort": "选择执行模型的思维强度"
+}

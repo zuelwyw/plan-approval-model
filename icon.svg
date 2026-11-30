@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Approval model">
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="#161a1f"/>
+  <path d="M18 16h28a4 4 0 0 1 4 4v24a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V20a4 4 0 0 1 4-4Z" fill="none" stroke="#5aa9e6" stroke-width="3"/>
+  <path d="M22 26h20M22 34h14" stroke="#d99a3e" stroke-width="3" stroke-linecap="round"/>
+  <path d="m40 38 5 5 9-11" fill="none" stroke="#7cc47c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

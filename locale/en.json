@@ -1,0 +1,16 @@
+{
+  "meta.title": "Approval execution model",
+  "meta.description": "Pick the execution model and reasoning effort inside the plan approval card; switch to it once approved.",
+  "label": "Execution model",
+  "model.label": "Model",
+  "effort.label": "Reasoning",
+  "effort.default": "Default",
+  "hint.idle": "On approval, switch to the selected model. Leave untouched to keep the current model.",
+  "hint.loading": "Loading model catalog…",
+  "hint.unavailable": "Model catalog unavailable",
+  "hint.noSession": "No session bound; cannot select a model",
+  "hint.switching": "Switching model…",
+  "error.switch": "Switch failed: {message}",
+  "aria.model": "Execution model after approval",
+  "aria.effort": "Reasoning effort for the execution model"
+}
