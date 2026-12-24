@@ -37,7 +37,7 @@
   "scripts": {
     "check": "node --check index.js && node --check client.js"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "icon": "./icon.svg",
   "keywords": ["dsh", "dsh-plugin", "plan", "approval", "model", "reasoning-effort"]
 }
