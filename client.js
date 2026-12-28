@@ -4,42 +4,37 @@
  * Injects a model + reasoning-effort picker into the plan-review approval card
  * (`conversation.plan-review.actions`).
  *
- * Timing rationale: DSH locks the model for a step at the step's pre-step. When
- * an approval settles, the plan projection flips active->inactive in that very
- * pre-step, so reacting to the flip is too late (the request may already carry
- * the old model). Therefore the primary switch happens at PICK time: the card
- * is open while exit_plan_mode's tool call awaits the answer, the current
- * request is already locked, and the next step has not started yet. Switching
- * through the shared model directory then guarantees the implementation step
- * reads the chosen model.
- *
- * A deferred, no-op-guarded commit on approval is kept as a fallback.
- * No Host-side logic; exit_plan_mode / tools/result are untouched.
+ * The picker records the chosen target through this plugin's Host RPC channel
+ * for the exact review card. No model switch happens at pick time. When the
+ * user approves the plan, the Host half switches the session model before the
+ * approval answer returns to `exit_plan_mode`; DSH then delivers its ordinary
+ * execution tool result and `plan:status` update to the new model.
  */
 window.__ModuleLoader__.load({
   id: 'plan-approval-model',
   factory(require) {
-    const React = require('react');
-    const h = React.createElement;
-    const { useEffect, useMemo, useRef, useState, useSyncExternalStore } = React;
+    const React = require('react')
+    const h = React.createElement
+    const { useEffect, useMemo, useRef, useState, useSyncExternalStore } = React
 
-    const NS = 'plan-approval-model';
-
-    // Deferred picks keyed by requestKey (`question:<sessionId>:<callId>`),
-    // unique per approval card. Used only as the approval-time fallback.
-    const pendingByRequest = new Map();
+    const NS = 'plan-approval-model'
+    const CHANNEL = '/plan-approval-model'
 
     const ZH = {
       'label': '执行模型',
       'model.label': '模型',
       'effort.label': '思维强度',
       'effort.default': '默认',
-      'hint.idle': '选定后立即切换；点“同意执行”即以此模型实施。不选则保持现状。',
+      'hint.idle': '选定后点“同意执行”时切换并按该模型实施；点“继续规划”不会切换。不选则保持现状。',
       'hint.loading': '模型目录加载中…',
       'hint.unavailable': '模型目录不可用，无法选择',
       'hint.noSession': '未绑定会话，无法选择模型',
-      'hint.switching': '正在切换模型…',
-      'error.switch': '切换失败：{message}',
+      'hint.noConnection': '审批通道不可用，无法记录执行模型',
+      'hint.noCallId': '审批卡缺少调用标识，无法切换执行模型',
+      'hint.switching': '正在保存执行模型…',
+      'error.switch': '设置执行模型失败：{message}',
+      'error.invalid': '所选模型不可用',
+      'error.response': '审批通道返回无效响应',
       'aria.model': '选择审批通过后的执行模型',
       'aria.effort': '选择执行模型的思维强度',
       'aria.pick': '选择执行模型与思维强度',
@@ -50,12 +45,16 @@ window.__ModuleLoader__.load({
       'model.label': 'Model',
       'effort.label': 'Reasoning',
       'effort.default': 'Default',
-      'hint.idle': 'Switching happens as soon as you pick; Approve implements with it. No pick keeps the current model.',
+      'hint.idle': 'Pick a model here; it switches when you approve and implements with it. Keep planning does not switch. No pick keeps the current model.',
       'hint.loading': 'Loading model catalog…',
       'hint.unavailable': 'Model catalog unavailable',
       'hint.noSession': 'No session bound; cannot select a model',
-      'hint.switching': 'Switching model…',
-      'error.switch': 'Switch failed: {message}',
+      'hint.noConnection': 'Approval channel unavailable; cannot record an execution model',
+      'hint.noCallId': 'Approval card has no call identity; cannot switch the execution model',
+      'hint.switching': 'Saving execution model…',
+      'error.switch': 'Failed to set the execution model: {message}',
+      'error.invalid': 'The selected model is unavailable',
+      'error.response': 'The approval channel returned an invalid response',
       'aria.model': 'Execution model after approval',
       'aria.effort': 'Reasoning effort for the execution model',
       'aria.pick': 'Execution model and reasoning effort',
@@ -127,26 +126,39 @@ window.__ModuleLoader__.load({
       return undefined;
     }
 
-    function sameTarget(state, target) {
-      if (!state || !state.current) return false;
-      if (keyOf(state.current) !== keyOf(target)) return false;
-      const currentEffort = state.current.reasoningEffort;
-      if (currentEffort === target.reasoningEffort) return true;
-      const base = lookupSelection(state, keyOf(target));
-      const def = base && base.model.reasoning ? base.model.reasoning.defaultEffort : undefined;
-      return (!currentEffort || currentEffort === def) && target.reasoningEffort === def;
+    /**
+     * Resolve the review call identity from the slot's review prop, or from
+     * `question:<sessionId>:<callId>` when only the request key is supplied.
+     */
+    function resolveCallId(review, requestKey, sessionId) {
+      if (review && typeof review.callId === 'string' && review.callId !== '') return review.callId;
+      if (typeof requestKey === 'string' && typeof sessionId === 'string' && sessionId !== '') {
+        const prefix = 'question:' + sessionId + ':';
+        if (requestKey.startsWith(prefix)) {
+          const callId = requestKey.slice(prefix.length);
+          if (callId !== '') return callId;
+        }
+      }
+      return undefined;
     }
 
-    function usePlanActive(useProjection) {
-      let plan;
-      try { plan = useProjection('plan'); } catch (_error) { plan = undefined; }
-      if (!plan || typeof plan !== 'object') return undefined;
-      return Boolean(plan.active);
+    /** Translate a Connection RPC result into an error message, or null on success. */
+    function rpcFailureText(result, t) {
+      if (result && result.ok === true) return null;
+      if (result && result.ok === false) {
+        const error = result.error;
+        const message = error && typeof error.message === 'string' && error.message !== ''
+          ? error.message
+          : translate(t, 'error.response');
+        return translate(t, 'error.switch', { message });
+      }
+      return translate(t, 'error.switch', { message: translate(t, 'error.response') });
     }
 
     function ApprovalModelPicker(props) {
-      const { sessionId, requestKey, useProjection, t } = props;
-      const models = props.models; // { directoryFor(sessionId), available(sessionId) }
+      const { sessionId, requestKey, review, t } = props;
+      const models = props.models; // { directoryFor(sessionId) }
+      const connection = props.connection; // { call(endpoint, payload) }
 
       const directory = useMemo(() => {
         if (!models || !sessionId) return undefined;
@@ -158,15 +170,15 @@ window.__ModuleLoader__.load({
         directory ? () => directory.store.getSnapshot() : () => null,
       );
 
-      const planActive = usePlanActive(useProjection);
       const currentRoute = state && state.current ? keyOf(state.current) : '';
-      const [pickedRoute, setPickedRoute] = useState(currentRoute);
+      const callId = resolveCallId(review, requestKey, sessionId);
+      const canRecord = Boolean(sessionId) && Boolean(callId) && Boolean(connection) && Boolean(directory);
+
+      const [pickedRoute, setPickedRoute] = useState('');
       const [pickedEffort, setPickedEffort] = useState('');
       const [error, setError] = useState(null);
-      const [switching, setSwitching] = useState(false);
-      const wasActive = useRef(planActive);
-      const settled = useRef(false);
-      const skipFallback = useRef(false);
+      const [saving, setSaving] = useState(false);
+      const saveSeq = useRef(0);
 
       // The shared catalog is loaded lazily by the official model selector
       // when its menu opens; this card has no menu, so trigger the load once on
@@ -176,73 +188,83 @@ window.__ModuleLoader__.load({
         Promise.resolve(directory.load()).catch(() => { /* surfaced on the store */ });
       }, [directory]);
 
-      // NOTE: the session's current model is shown as the select's default at
-      // render time (see displayRoute/displayEffort below). We deliberately do
-      // NOT copy it into pickedRoute here: only a real user pick populates
-      // pickedRoute, which is what the commit effect gates on. This keeps the
-      // default display side-effect free.
-
-      // PRIMARY: commit every pick immediately through the shared directory.
-      // The approval card's tool call is already in flight and its request
-      // header locked; the implementation step has not begun. A change here
-      // therefore lands before the next pre-step reads the model.
+      // A new approval card starts with no recorded choice; invalidate any
+      // in-flight save from the previous card.
       useEffect(() => {
-        if (!directory || pickedRoute === '') return;
-        const target = buildSelection(state, pickedRoute, pickedEffort);
-        if (!target) return;
-        if (sameTarget(state, target)) { skipFallback.current = true; return; }
+        saveSeq.current += 1;
+        setPickedRoute('');
+        setPickedEffort('');
+        setError(null);
+        setSaving(false);
+      }, [requestKey]);
 
-        pendingByRequest.set(requestKey, target);
-        let cancelled = false;
-        setSwitching(true);
-        Promise.resolve(directory.select(target))
-          .then((result) => {
-            if (cancelled) return;
-            if (result && result.ok === false) {
-              const message = result.error && result.error.message ? result.error.message : 'unknown';
-              setError(translate(t, 'error.switch', { message }));
-            } else {
-              setError(null);
-              skipFallback.current = true;
-            }
-          })
-          .catch((failure) => {
-            if (!cancelled) setError(translate(t, 'error.switch', { message: errorMessage(failure) }));
-          })
-          .finally(() => { if (!cancelled) setSwitching(false); });
+      // Record the choice for this exact review card. The Host applies it only
+      // when the plan is approved; picking (or keeping the placeholder) never
+      // switches the session model by itself.
+      async function recordChoice(raw) {
+        const seq = ++saveSeq.current;
+        setError(null);
 
-        return () => { cancelled = true; };
-      // `state` is intentionally excluded: it changes on every directory event
-      // and would re-run the commit. Picks drive the commit, not snapshots.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [directory, pickedRoute, pickedEffort, requestKey, t]);
+        if (raw === '') {
+          if (!connection || !sessionId || !callId) {
+            setPickedRoute('');
+            setPickedEffort('');
+            return;
+          }
+          setSaving(true);
+          try {
+            const result = await connection.call('clear', { sessionId, callId });
+            if (seq !== saveSeq.current) return;
+            const failure = rpcFailureText(result, t);
+            if (failure !== null) { setError(failure); return; }
+            setPickedRoute('');
+            setPickedEffort('');
+          } catch (failure) {
+            if (seq !== saveSeq.current) return;
+            setError(translate(t, 'error.switch', { message: errorMessage(failure) }));
+          } finally {
+            if (seq === saveSeq.current) setSaving(false);
+          }
+          return;
+        }
 
-      // FALLBACK: if the pick-time commit never landed (e.g. transient failure),
-      // try once more on approval. No-op guarded so a successful primary switch
-      // does nothing here.
-      useEffect(() => {
-        const prev = wasActive.current;
-        wasActive.current = planActive;
-        if (prev !== true || planActive !== false || settled.current) return;
-        settled.current = true;
-        const target = pendingByRequest.get(requestKey);
-        pendingByRequest.delete(requestKey);
-        if (!target || !directory || skipFallback.current) return;
-        if (sameTarget(directory.store.getSnapshot(), target)) return;
-        Promise.resolve(directory.select(target)).catch(() => { /* primary surfaced the error */ });
-      }, [planActive, requestKey, directory]);
+        const hash = raw.lastIndexOf('#');
+        const route = hash < 0 ? raw : raw.slice(0, hash);
+        const effort = hash < 0 ? '' : raw.slice(hash + 1);
+        const target = buildSelection(state, route, effort);
+        if (!target || !connection || !sessionId || !callId) {
+          setError(translate(t, 'error.switch', {
+            message: target ? 'approval channel unavailable' : translate(t, 'error.invalid'),
+          }));
+          return;
+        }
 
-      // Drop a stale deferred pick when the card closes without approval.
-      useEffect(() => () => { pendingByRequest.delete(requestKey); }, [requestKey]);
+        setSaving(true);
+        try {
+          const result = await connection.call('set', { sessionId, callId, selection: target });
+          if (seq !== saveSeq.current) return;
+          const failure = rpcFailureText(result, t);
+          if (failure !== null) { setError(failure); return; }
+          setPickedRoute(route);
+          setPickedEffort(effort);
+        } catch (failure) {
+          if (seq !== saveSeq.current) return;
+          setError(translate(t, 'error.switch', { message: errorMessage(failure) }));
+        } finally {
+          if (seq === saveSeq.current) setSaving(false);
+        }
+      }
 
       const groups = state && Array.isArray(state.groups) ? state.groups : [];
 
       let hint = translate(t, 'hint.idle');
       if (!sessionId) hint = translate(t, 'hint.noSession');
       else if (!directory) hint = translate(t, 'hint.unavailable');
+      else if (!connection) hint = translate(t, 'hint.noConnection');
+      else if (!callId) hint = translate(t, 'hint.noCallId');
       else if (state && (state.status === 'loading' || state.status === 'idle')) hint = translate(t, 'hint.loading');
       else if (state && state.status === 'error') hint = translate(t, 'hint.unavailable');
-      if (switching) hint = translate(t, 'hint.switching');
+      if (saving) hint = translate(t, 'hint.switching');
 
       // ONE compact select: provider groups (optgroup) hold a row per
       // model x effort combination. The value encodes all three parts so a
@@ -286,8 +308,6 @@ window.__ModuleLoader__.load({
 
       // Render-time derivation: while the user has not picked anything, the
       // select shows the session's CURRENT model + effective effort directly.
-      // The host resolves state.current to `projected.next ?? catalog.default`,
-      // so it is the authoritative "currently in use" selection.
       const displayRoute = pickedRoute === '' ? currentRoute : pickedRoute;
       let displayEffort = pickedEffort;
       if (pickedRoute === '') {
@@ -364,17 +384,8 @@ window.__ModuleLoader__.load({
           title: hint,
           style: compactSelectStyle,
           value: selectValue,
-          disabled: !directory || switching || groupsView.length === 0,
-          onChange: (event) => {
-            const raw = event.target.value;
-            if (raw === '') { setPickedRoute(''); setPickedEffort(''); setError(null); return; }
-            const hash = raw.lastIndexOf('#');
-            const route = hash < 0 ? raw : raw.slice(0, hash);
-            const effort = hash < 0 ? '' : raw.slice(hash + 1);
-            setPickedRoute(route);
-            setPickedEffort(effort);
-            setError(null);
-          },
+          disabled: !canRecord || saving || groupsView.length === 0,
+          onChange: (event) => { void recordChoice(event.target.value); },
         }, [
           h('option', { key: 'placeholder', value: '' }, '—'),
           ...(syntheticCurrent
@@ -385,7 +396,7 @@ window.__ModuleLoader__.load({
           )),
         ]),
         error ? h('span', {
-          key: 'error', role: 'status', 'aria-label': error,
+          key: 'error', role: 'status', 'aria-label': error, title: error,
           style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: '12px', fontWeight: 700 },
         }, '⚠') : null,
       ]);
@@ -398,8 +409,6 @@ window.__ModuleLoader__.load({
 
         // Resolve optional services LAZILY, inside the slot's inject callback
         // (runs when a card mounts, long after every plugin has booted).
-        // Reading them here in apply() could capture `undefined` if the
-        // model-selection plugin has not registered its resolver yet.
         ctx.slots.inject('conversation.plan-review.actions', () => ctx.slots.register({
           name: 'conversation.plan-review.actions',
           id: 'plan-approval-model-picker',
@@ -407,17 +416,19 @@ window.__ModuleLoader__.load({
           locale: NS,
           inject: () => {
             const models = ctx.get('modelDirectories');
-            const sessions = ctx.get('sessions');
+            const connection = ctx.get('connection');
             return {
               models: models ? {
                 directoryFor: (sessionId) => models.directoryFor(sessionId),
-                available: (sessionId) => !sessions || sessions.subagentAddress(sessionId) === undefined,
+              } : undefined,
+              connection: connection && connection.rpc && typeof connection.rpc.call === 'function' ? {
+                call: (endpoint, payload) => connection.rpc.call(CHANNEL, endpoint, payload),
               } : undefined,
             };
           },
         }, ApprovalModelPicker));
       },
-      __test: { keyOf, lookupSelection, buildSelection, sameTarget, pendingByRequest, ZH, EN },
+      __test: { keyOf, lookupSelection, buildSelection, resolveCallId, ZH, EN, TABLES },
     };
   },
 });
